@@ -12,6 +12,7 @@ const jobSchema = new mongoose.Schema({
   },
   karagarId: { type: mongoose.Schema.Types.ObjectId, ref: 'Karagar', required: true },
   karagarName: { type: String, required: true },
+  meltingRange: { type: String, trim: true, maxlength: 100 },
   issuedWeightGrams: { type: Number, default: 0 },
   returnedWeightGrams: { type: Number, default: 0 },
   notes: String,

@@ -17,7 +17,10 @@ const app = express();
 app.use(cors({ origin: '*' }));
 app.use(express.json());
 
-const uploadsDirectory = path.join(__dirname, '../uploads');
+const uploadsDirectory = path.resolve(
+  process.env.UPLOADS_DIR || path.join(__dirname, '../uploads')
+);
+require('fs').mkdirSync(uploadsDirectory, { recursive: true });
 const staticUploads = express.static(uploadsDirectory);
 app.use('/api/v1/uploads', staticUploads);
 app.use('/uploads', staticUploads);

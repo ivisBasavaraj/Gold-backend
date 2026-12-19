@@ -78,6 +78,14 @@ router.get('/:id', auth, async (req, res) => {
 // POST /jobs
 router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
   try {
+    if (req.body.meltingRange != null && typeof req.body.meltingRange !== 'string') {
+      return res.status(400).json({ message: 'meltingRange must be a string' });
+    }
+    const meltingRange = req.body.meltingRange?.trim() || undefined;
+    if (meltingRange && meltingRange.length > 100) {
+      return res.status(400).json({ message: 'meltingRange must be 100 characters or fewer' });
+    }
+
     const karagar = await Karagar.findById(req.body.karagarId);
     if (!karagar) return res.status(404).json({ message: 'Karagar not found' });
     if (!karagar.isActive) return res.status(400).json({ message: 'Karagar is inactive' });
@@ -92,6 +100,7 @@ router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
       dueDate: req.body.dueDate,
       karagarId: karagar._id,
       karagarName: karagar.name,
+      meltingRange,
       notes: req.body.notes,
     });
 

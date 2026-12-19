@@ -9,6 +9,10 @@ const receiptSchema = new mongoose.Schema({
   physicalWeightGrams: { type: Number, required: true },
   reversed: { type: Boolean, default: false },
   notes: String,
+  ocrReadingGrams: Number,
+  ocrConfidence: Number,
+  ocrImageUrl: String,
+  ocrCapturedAt: Date,
 }, { timestamps: true });
 
 module.exports = mongoose.model('MaterialReceipt', receiptSchema);
