@@ -13,6 +13,10 @@ const receiptSchema = new mongoose.Schema({
   ocrConfidence: Number,
   ocrImageUrl: String,
   ocrCapturedAt: Date,
+  karagarVerified: { type: Boolean, default: false },
+  karagarOcrGrams: Number,
+  karagarOcrImageUrl: String,
+  karagarOcrCapturedAt: Date,
 }, { timestamps: true });
 
 module.exports = mongoose.model('MaterialReceipt', receiptSchema);

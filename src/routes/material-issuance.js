@@ -7,6 +7,7 @@ const { Treasury, TreasuryTx } = require('../models/Treasury');
 const { auth, requireRole } = require('../middleware/auth');
 const { createOcrEvidenceUpload } = require('../middleware/ocr-evidence-upload');
 const ocrEvidenceUpload = createOcrEvidenceUpload('scale');
+const recipientOcrEvidenceUpload = createOcrEvidenceUpload('recipient-scale');
 
 // GET /material-issuance/my — karagar sees only their own records (karagarId from token)
 router.get('/my', auth, async (req, res) => {
@@ -101,6 +102,66 @@ router.post(
       res.status(201).json({ data: issuance });
     } catch (err) {
       res.status(400).json({ message: err.message });
+    }
+  },
+);
+
+router.post(
+  '/:id/verify-ocr',
+  auth,
+  requireRole('karagar'),
+  recipientOcrEvidenceUpload.single('karagarOcrImage'),
+  async (req, res) => {
+    try {
+      const issuance = await MaterialIssuance.findById(req.params.id);
+      if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
+      if (issuance.reversed) {
+        return res.status(400).json({ message: 'A reversed issuance cannot be verified' });
+      }
+
+      const job = await Job.findById(issuance.jobId);
+      if (!job) return res.status(404).json({ message: 'Job not found' });
+      if (String(job.karagarId) !== String(req.user.karagarId)) {
+        return res.status(403).json({ message: 'Only the assigned karagar can verify this issuance' });
+      }
+
+      const karagarOcrGrams = Number(req.body.karagarOcrGrams);
+      if (!Number.isFinite(karagarOcrGrams) || karagarOcrGrams <= 0) {
+        return res.status(400).json({ message: 'karagarOcrGrams required' });
+      }
+      if (!req.file) {
+        return res.status(400).json({ message: 'Karagar OCR evidence image is required' });
+      }
+
+      const managerOcrGrams = issuance.managerOcrGrams ?? issuance.physicalWeightGrams;
+      const tolerance = job.ocrToleranceGrams ?? 0.5;
+      const diff = Math.abs(karagarOcrGrams - managerOcrGrams);
+      const verified = diff <= tolerance;
+      const updatedIssuance = await MaterialIssuance.findByIdAndUpdate(
+        issuance._id,
+        {
+          $set: {
+            karagarVerified: verified,
+            karagarOcrGrams,
+            karagarOcrImageUrl: `/uploads/ocr/${req.file.filename}`,
+            karagarOcrCapturedAt: new Date(),
+          },
+        },
+        { new: true },
+      );
+
+      if (!verified) {
+        return res.status(409).json({
+          message: `Weight mismatch: manager read ${managerOcrGrams}g, you read ${karagarOcrGrams}g (diff ${diff.toFixed(3)}g, tolerance ${tolerance}g)`,
+          data: { verified: false, managerOcrGrams, karagarOcrGrams, diff, tolerance },
+        });
+      }
+
+      return res.json({
+        data: { verified: true, managerOcrGrams, karagarOcrGrams, diff, issuance: updatedIssuance },
+      });
+    } catch (err) {
+      return res.status(500).json({ message: err.message });
     }
   },
 );

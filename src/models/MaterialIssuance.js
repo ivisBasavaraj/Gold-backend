@@ -12,6 +12,10 @@ const issuanceSchema = new mongoose.Schema({
   ocrConfidence: { type: Number },
   ocrImageUrl: { type: String },
   ocrCapturedAt: { type: Date },
+  karagarVerified: { type: Boolean, default: false },
+  karagarOcrGrams: { type: Number },
+  karagarOcrImageUrl: { type: String },
+  karagarOcrCapturedAt: { type: Date },
 }, { timestamps: true });
 
 module.exports = mongoose.model('MaterialIssuance', issuanceSchema);

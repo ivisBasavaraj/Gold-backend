@@ -8,6 +8,7 @@ const { auth, requireRole } = require('../middleware/auth');
 const { createOcrEvidenceUpload } = require('../middleware/ocr-evidence-upload');
 
 const ocrEvidenceUpload = createOcrEvidenceUpload('receipt-scale');
+const recipientOcrEvidenceUpload = createOcrEvidenceUpload('recipient-receipt-scale');
 
 // GET /material-receipts/my — karagar sees only their own records (karagarId from token)
 router.get('/my', auth, async (req, res) => {
@@ -120,6 +121,66 @@ router.post(
       res.status(201).json({ data: receipt });
     } catch (err) {
       res.status(400).json({ message: err.message });
+    }
+  },
+);
+
+router.post(
+  '/:id/verify-ocr',
+  auth,
+  requireRole('karagar'),
+  recipientOcrEvidenceUpload.single('karagarOcrImage'),
+  async (req, res) => {
+    try {
+      const receipt = await MaterialReceipt.findById(req.params.id);
+      if (!receipt) return res.status(404).json({ message: 'Receipt not found' });
+      if (receipt.reversed) {
+        return res.status(400).json({ message: 'A reversed receipt cannot be verified' });
+      }
+
+      const job = await Job.findById(receipt.jobId);
+      if (!job) return res.status(404).json({ message: 'Job not found' });
+      if (String(job.karagarId) !== String(req.user.karagarId)) {
+        return res.status(403).json({ message: 'Only the assigned karagar can verify this receipt' });
+      }
+
+      const karagarOcrGrams = Number(req.body.karagarOcrGrams);
+      if (!Number.isFinite(karagarOcrGrams) || karagarOcrGrams <= 0) {
+        return res.status(400).json({ message: 'karagarOcrGrams required' });
+      }
+      if (!req.file) {
+        return res.status(400).json({ message: 'Karagar OCR evidence image is required' });
+      }
+
+      const managerOcrGrams = receipt.physicalWeightGrams;
+      const tolerance = job.ocrToleranceGrams ?? 0.5;
+      const diff = Math.abs(karagarOcrGrams - managerOcrGrams);
+      const verified = diff <= tolerance;
+      const updatedReceipt = await MaterialReceipt.findByIdAndUpdate(
+        receipt._id,
+        {
+          $set: {
+            karagarVerified: verified,
+            karagarOcrGrams,
+            karagarOcrImageUrl: `/uploads/ocr/${req.file.filename}`,
+            karagarOcrCapturedAt: new Date(),
+          },
+        },
+        { new: true },
+      );
+
+      if (!verified) {
+        return res.status(409).json({
+          message: `Weight mismatch: manager read ${managerOcrGrams}g, you read ${karagarOcrGrams}g (diff ${diff.toFixed(3)}g, tolerance ${tolerance}g)`,
+          data: { verified: false, managerOcrGrams, karagarOcrGrams, diff, tolerance },
+        });
+      }
+
+      return res.json({
+        data: { verified: true, managerOcrGrams, karagarOcrGrams, diff, receipt: updatedReceipt },
+      });
+    } catch (err) {
+      return res.status(500).json({ message: err.message });
     }
   },
 );
