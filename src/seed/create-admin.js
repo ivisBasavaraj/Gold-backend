@@ -4,7 +4,7 @@
  * Example: node create-admin.js admin Admin@123 "Pushpa Admin"
  */
 
-require('dotenv').config({ path: require('path').join(__dirname, '../.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
