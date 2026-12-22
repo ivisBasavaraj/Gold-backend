@@ -6,7 +6,6 @@
 
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
 
 const [,, username, password, name] = process.argv;
 
@@ -30,13 +29,13 @@ async function createAdmin() {
     process.exit(1);
   }
 
-  const hashed = await bcrypt.hash(password, 10);
-  const user = await User.create({
+  const user = new User({
     name,
     username: username.toLowerCase(),
-    password: hashed,
+    password,
     role: 'admin',
   });
+  await user.save();
 
   console.log('\n✅ Admin user created successfully!');
   console.log('─────────────────────────────────');
