@@ -138,7 +138,7 @@ export class TreasuryService implements OnModuleInit {
   private async seedOpeningBalance() {
     const exists = await this.txModel.findOne({ type: TreasuryTxType.OPENING_BALANCE });
     if (exists) return;
-    const reserveMg = this.config.get<number>('treasury.openingReserveMg') ?? 1000000;
+    const reserveMg = this.config.get<number>('treasury.openingReserveMg') ?? 0;
     await this.txModel.create({
       type: TreasuryTxType.OPENING_BALANCE,
       amountMg: reserveMg,

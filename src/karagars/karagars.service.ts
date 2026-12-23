@@ -54,12 +54,20 @@ export class KaragarsService {
   }
 
   async create(dto: CreateKaragarDto) {
-    const exists = await this.karagarModel.findOne({ employeeCode: dto.employeeCode.toUpperCase() });
-    if (exists) throw new ConflictException(`Employee code ${dto.employeeCode} already exists.`);
-    const karagar = await this.karagarModel.create({
-      ...dto,
-      employeeCode: dto.employeeCode.toUpperCase(),
-    });
+    let employeeCode = dto.employeeCode?.toUpperCase();
+    if (!employeeCode) {
+      const count = await this.karagarModel.countDocuments();
+      employeeCode = `GC-${String(count + 1).padStart(3, '0')}`;
+      // ensure uniqueness
+      while (await this.karagarModel.findOne({ employeeCode })) {
+        const n = parseInt(employeeCode.split('-')[1], 10) + 1;
+        employeeCode = `GC-${String(n).padStart(3, '0')}`;
+      }
+    } else {
+      const exists = await this.karagarModel.findOne({ employeeCode });
+      if (exists) throw new ConflictException(`Employee code ${employeeCode} already exists.`);
+    }
+    const karagar = await this.karagarModel.create({ ...dto, employeeCode });
     return karagar.toObject();
   }
 

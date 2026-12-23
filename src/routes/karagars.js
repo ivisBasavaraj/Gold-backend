@@ -6,26 +6,43 @@ const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 const { auth, requireRole } = require('../middleware/auth');
 
-const avatarUploadDir = path.join(__dirname, '../../uploads/karagars');
-fs.mkdirSync(avatarUploadDir, { recursive: true });
-const avatarUpload = multer({
+const uploadDir = path.join(__dirname, '../../uploads/karagars');
+fs.mkdirSync(uploadDir, { recursive: true });
+
+const upload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, avatarUploadDir),
+    destination: (_req, _file, cb) => cb(null, uploadDir),
     filename: (_req, file, cb) => {
-      const extension = path.extname(file.originalname || '').toLowerCase() || '.jpg';
-      cb(null, `karagar-${Date.now()}-${uuidv4().slice(0, 8)}${extension}`);
+      const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
+      cb(null, `karagar-${Date.now()}-${uuidv4().slice(0, 8)}${ext}`);
     },
   }),
   limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => cb(null, file.mimetype.startsWith('image/')),
+  fileFilter: (_req, file, cb) => {
+    const allowed = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp', 'application/pdf', 'application/octet-stream'];
+    if (allowed.includes(file.mimetype) || file.mimetype.startsWith('image/')) {
+      cb(null, true);
+    } else {
+      cb(new Error(`Invalid file type: ${file.mimetype}. Only images and PDFs are allowed.`));
+    }
+  },
 });
+
+async function generateEmployeeCode() {
+  const count = await Karagar.countDocuments();
+  let code = `GC-${String(count + 1).padStart(3, '0')}`;
+  while (await Karagar.findOne({ employeeCode: code })) {
+    const n = parseInt(code.split('-')[1], 10) + 1;
+    code = `GC-${String(n).padStart(3, '0')}`;
+  }
+  return code;
+}
 
 // GET /karagars
 router.get('/', auth, async (req, res) => {
   try {
     const filter = {};
     if (req.query.isActive !== undefined) filter.isActive = req.query.isActive === 'true';
-    if (req.query.meltingGroup) filter.meltingGroup = req.query.meltingGroup;
     if (req.query.search) filter.name = { $regex: req.query.search, $options: 'i' };
 
     const page = parseInt(req.query.page) || 1;
@@ -58,25 +75,26 @@ router.post(
   '/',
   auth,
   requireRole('admin', 'manager'),
-  avatarUpload.single('avatar'),
+  (req, res, next) => upload.single('govtIdDocument')(req, res, (err) => {
+    if (err) return res.status(400).json({ message: err.message });
+    next();
+  }),
   async (req, res) => {
     try {
-      const { name, employeeCode, meltingGroup, specialization, phone } = req.body;
-      if (!name || !employeeCode || !meltingGroup || !specialization)
-        return res.status(400).json({ message: 'name, employeeCode, meltingGroup, specialization required' });
+      const { name, specialization, phone } = req.body;
+      if (!name || !specialization)
+        return res.status(400).json({ message: 'name and specialization are required' });
       if (!req.file)
-        return res.status(400).json({ message: 'Karagar profile picture is required' });
+        return res.status(400).json({ message: 'Government ID document is required' });
 
-      const exists = await Karagar.findOne({ employeeCode });
-      if (exists) return res.status(409).json({ message: 'Employee code already exists' });
+      const employeeCode = await generateEmployeeCode();
 
       const karagar = await Karagar.create({
         name,
         employeeCode,
-        meltingGroup,
         specialization,
         phone,
-        avatarUrl: `/uploads/karagars/${req.file.filename}`,
+        govtIdDocumentUrl: `/uploads/karagars/${req.file.filename}`,
       });
       res.status(201).json({ data: karagar });
     } catch (err) {
@@ -88,7 +106,7 @@ router.post(
 // PATCH /karagars/:id
 router.patch('/:id', auth, requireRole('admin', 'manager'), async (req, res) => {
   try {
-    const allowed = ['name', 'meltingGroup', 'specialization', 'phone', 'avatarUrl', 'isActive'];
+    const allowed = ['name', 'specialization', 'phone', 'avatarUrl', 'isActive'];
     const update = {};
     allowed.forEach(f => { if (req.body[f] !== undefined) update[f] = req.body[f]; });
 

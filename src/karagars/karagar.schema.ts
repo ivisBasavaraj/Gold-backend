@@ -12,9 +12,6 @@ export class Karagar {
   employeeCode: string;
 
   @Prop({ required: true, trim: true })
-  meltingGroup: string;
-
-  @Prop({ required: true, trim: true })
   specialization: string;
 
   @Prop()
@@ -22,6 +19,9 @@ export class Karagar {
 
   @Prop()
   avatarUrl?: string;
+
+  @Prop({ required: true })
+  govtIdDocumentUrl: string;
 
   @Prop({ default: true })
   isActive: boolean;
@@ -39,6 +39,5 @@ export class Karagar {
 
 export const KaragarSchema = SchemaFactory.createForClass(Karagar);
 KaragarSchema.index({ employeeCode: 1 });
-KaragarSchema.index({ meltingGroup: 1 });
 KaragarSchema.index({ isActive: 1 });
 KaragarSchema.index({ name: 'text' });

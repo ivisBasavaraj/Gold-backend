@@ -6,13 +6,9 @@ export class CreateKaragarDto {
   @IsString() @IsNotEmpty()
   name: string;
 
-  @ApiProperty({ example: 'GC-001' })
-  @IsString() @IsNotEmpty()
-  employeeCode: string;
-
-  @ApiProperty({ example: 'Group A' })
-  @IsString() @IsNotEmpty()
-  meltingGroup: string;
+  @ApiPropertyOptional({ example: 'GC-001' })
+  @IsOptional() @IsString()
+  employeeCode?: string;
 
   @ApiProperty({ example: 'Bangles & Chains' })
   @IsString() @IsNotEmpty()
@@ -40,9 +36,6 @@ export class UpdateKaragarDto extends PartialType(CreateKaragarDto) {
 export class KaragarQueryDto {
   @ApiPropertyOptional() @IsOptional() @IsString()
   search?: string;
-
-  @ApiPropertyOptional() @IsOptional() @IsString()
-  meltingGroup?: string;
 
   @ApiPropertyOptional() @IsOptional() @IsString()
   isActive?: string;
