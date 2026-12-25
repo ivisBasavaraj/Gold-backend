@@ -44,6 +44,7 @@ app.use('/api/v1/advances',          require('./routes/advances'));
 app.use('/api/v1/payroll',           require('./routes/payroll'));
 app.use('/api/v1/dashboard',         require('./routes/dashboard'));
 app.use('/api/v1/reports',           require('./routes/reports'));
+app.use('/api/v1/health',            require('./routes/health-telemetry'));
 
 app.get('/api/v1/health', (_req, res) => res.json({ status: 'ok', ts: new Date().toISOString() }));
 

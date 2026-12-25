@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const Karagar = require('../models/Karagar');
+const User = require('../models/User');
 const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
@@ -19,6 +20,10 @@ const upload = multer({
   }),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
+    if (file.fieldname === 'avatar' && !file.mimetype.startsWith('image/')) {
+      cb(new Error('Profile photo must be an image.'));
+      return;
+    }
     const allowed = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp', 'application/pdf', 'application/octet-stream'];
     if (allowed.includes(file.mimetype) || file.mimetype.startsWith('image/')) {
       cb(null, true);
@@ -27,6 +32,16 @@ const upload = multer({
     }
   },
 });
+
+async function removeUploadedFiles(req) {
+  const files = Object.values(req.files || {}).flat();
+  await Promise.all(files.map((file) => fs.promises.unlink(file.path).catch(() => {})));
+}
+
+async function respondAfterCleanup(req, res, status, message) {
+  await removeUploadedFiles(req);
+  return res.status(status).json({ message });
+}
 
 async function generateEmployeeCode() {
   const count = await Karagar.countDocuments();
@@ -75,30 +90,87 @@ router.post(
   '/',
   auth,
   requireRole('admin', 'manager'),
-  (req, res, next) => upload.single('govtIdDocument')(req, res, (err) => {
-    if (err) return res.status(400).json({ message: err.message });
+  (req, res, next) => upload.fields([
+    { name: 'govtIdDocument', maxCount: 1 },
+    { name: 'avatar', maxCount: 1 },
+  ])(req, res, async (err) => {
+    if (err) {
+      await removeUploadedFiles(req);
+      return res.status(400).json({ message: err.message });
+    }
     next();
   }),
   async (req, res) => {
     try {
-      const { name, specialization, phone } = req.body;
-      if (!name || !specialization)
-        return res.status(400).json({ message: 'name and specialization are required' });
-      if (!req.file)
-        return res.status(400).json({ message: 'Government ID document is required' });
+      const { name, specialization, phone, username, password } = req.body;
+      if (!name || !specialization || !username || !password)
+        return respondAfterCleanup(
+          req,
+          res,
+          400,
+          'name, specialization, username and password are required',
+        );
+      if (!username.trim())
+        return respondAfterCleanup(req, res, 400, 'Username is required');
+      if (username.trim().includes(' '))
+        return respondAfterCleanup(req, res, 400, 'Username cannot contain spaces');
+      if (password.length < 6)
+        return respondAfterCleanup(
+          req,
+          res,
+          400,
+          'Password must be at least 6 characters',
+        );
+
+      const normalizedUsername = username.trim().toLowerCase();
+      const usernameTaken = await User.exists({ username: normalizedUsername });
+      if (usernameTaken)
+        return respondAfterCleanup(req, res, 409, 'Username already taken');
+
+      const govtIdDocument = req.files?.govtIdDocument?.[0];
+      const avatar = req.files?.avatar?.[0];
+      if (!govtIdDocument)
+        return respondAfterCleanup(
+          req,
+          res,
+          400,
+          'Government ID document is required',
+        );
 
       const employeeCode = await generateEmployeeCode();
 
+      const avatarUrl = avatar ? `/uploads/karagars/${avatar.filename}` : undefined;
       const karagar = await Karagar.create({
         name,
         employeeCode,
         specialization,
         phone,
-        govtIdDocumentUrl: `/uploads/karagars/${req.file.filename}`,
+        govtIdDocumentUrl: `/uploads/karagars/${govtIdDocument.filename}`,
+        ...(avatarUrl && { avatarUrl }),
       });
+
+      try {
+        await User.create({
+          name,
+          username: normalizedUsername,
+          password,
+          role: 'karagar',
+          employeeCode,
+          karagarId: karagar._id,
+          ...(avatarUrl && { avatarUrl }),
+        });
+      } catch (error) {
+        await Karagar.findByIdAndDelete(karagar._id);
+        if (error?.code === 11000) {
+          error.status = 409;
+          error.message = 'Username already taken';
+        }
+        throw error;
+      }
       res.status(201).json({ data: karagar });
     } catch (err) {
-      res.status(400).json({ message: err.message });
+      await removeUploadedFiles(req);
+      res.status(err.status || 400).json({ message: err.message });
     }
   },
 );
