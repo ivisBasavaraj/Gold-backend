@@ -8,6 +8,10 @@ const { auth, requireRole } = require('../middleware/auth');
 router.get('/', auth, async (req, res) => {
   try {
     const filter = {};
+    if (req.user.role === 'karagar') {
+      if (!req.user.karagarId) return res.status(403).json({ message: 'No karagar profile linked to this account' });
+      filter.karagarId = req.user.karagarId;
+    }
     if (req.query.karagarId) filter.karagarId = req.query.karagarId;
     if (req.query.fullyRepaid !== undefined) filter.fullyRepaid = req.query.fullyRepaid === 'true';
 
@@ -57,6 +61,7 @@ router.get('/:id', auth, async (req, res) => {
   try {
     const advance = await Advance.findById(req.params.id);
     if (!advance) return res.status(404).json({ message: 'Advance not found' });
+    if (req.user.role === 'karagar' && String(advance.karagarId) !== String(req.user.karagarId)) return res.status(403).json({ message: 'Forbidden' });
     res.json({ data: advance });
   } catch (err) {
     res.status(500).json({ message: err.message });

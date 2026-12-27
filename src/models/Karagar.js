@@ -6,7 +6,7 @@ const karagarSchema = new mongoose.Schema({
   specialization: { type: String, required: true },
   phone: String,
   avatarUrl: String,
-  govtIdDocumentUrl: { type: String, required: true },
+  govtIdDocumentUrl: String,
   isActive: { type: Boolean, default: true },
   totalIssuedGrams: { type: Number, default: 0 },
   totalReturnedGrams: { type: Number, default: 0 },

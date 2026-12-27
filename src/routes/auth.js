@@ -31,6 +31,7 @@ router.post('/login', async (req, res) => {
         role: user.role,
         employeeCode: user.employeeCode,
         avatarUrl: user.avatarUrl,
+        karagarId: user.karagarId,
       },
     });
   } catch (err) {
@@ -80,11 +81,11 @@ router.post('/seed', async (req, res) => {
     // Create karagar profiles first
     const k1 = await Karagar.create({
       name: 'Raju Kumar', employeeCode: 'GC-001',
-      meltingGroup: 'A', specialization: 'Necklace', phone: '9876543210',
+      specialization: 'Necklace', phone: '9876543210',
     });
     const k2 = await Karagar.create({
       name: 'Suresh Patil', employeeCode: 'GC-002',
-      meltingGroup: 'B', specialization: 'Bangles', phone: '9876543211',
+      specialization: 'Bangles', phone: '9876543211',
     });
 
     // Create users — karagar users carry karagarId linking them to their profile

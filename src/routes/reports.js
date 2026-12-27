@@ -68,30 +68,4 @@ router.get('/dashboard', auth, async (req, res) => {
   }
 });
 
-// GET /reports/melting-groups
-router.get('/melting-groups', auth, async (req, res) => {
-  try {
-    const groups = await Job.aggregate([
-      {
-        $group: {
-          _id: '$meltingGroup',
-          totalJobs: { $sum: 1 },
-          activeJobs: {
-            $sum: {
-              $cond: [{ $in: ['$status', ['assigned', 'inProgress', 'qualityCheck']] }, 1, 0],
-            },
-          },
-          completedJobs: {
-            $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] },
-          },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-    res.json({ data: groups });
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
-
 module.exports = router;

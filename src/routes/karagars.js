@@ -1,57 +1,22 @@
 const router = require('express').Router();
 const Karagar = require('../models/Karagar');
 const User = require('../models/User');
+const { auth, requireRole } = require('../middleware/auth');
+const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
-const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
-const { auth, requireRole } = require('../middleware/auth');
 
-const uploadDir = path.join(__dirname, '../../uploads/karagars');
-fs.mkdirSync(uploadDir, { recursive: true });
-
-const upload = multer({
+const profileUploadDir = path.join(__dirname, '../../uploads/karagars');
+fs.mkdirSync(profileUploadDir, { recursive: true });
+const profileUpload = multer({
   storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadDir),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || '').toLowerCase() || '.jpg';
-      cb(null, `karagar-${Date.now()}-${uuidv4().slice(0, 8)}${ext}`);
-    },
+    destination: (_req, _file, cb) => cb(null, profileUploadDir),
+    filename: (_req, file, cb) => cb(null, `karagar-${Date.now()}-${uuidv4().slice(0, 8)}${path.extname(file.originalname || '') || '.jpg'}`),
   }),
   limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    if (file.fieldname === 'avatar' && !file.mimetype.startsWith('image/')) {
-      cb(new Error('Profile photo must be an image.'));
-      return;
-    }
-    const allowed = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp', 'application/pdf', 'application/octet-stream'];
-    if (allowed.includes(file.mimetype) || file.mimetype.startsWith('image/')) {
-      cb(null, true);
-    } else {
-      cb(new Error(`Invalid file type: ${file.mimetype}. Only images and PDFs are allowed.`));
-    }
-  },
+  fileFilter: (_req, file, cb) => cb(null, file.mimetype.startsWith('image/')),
 });
-
-async function removeUploadedFiles(req) {
-  const files = Object.values(req.files || {}).flat();
-  await Promise.all(files.map((file) => fs.promises.unlink(file.path).catch(() => {})));
-}
-
-async function respondAfterCleanup(req, res, status, message) {
-  await removeUploadedFiles(req);
-  return res.status(status).json({ message });
-}
-
-async function generateEmployeeCode() {
-  const count = await Karagar.countDocuments();
-  let code = `GC-${String(count + 1).padStart(3, '0')}`;
-  while (await Karagar.findOne({ employeeCode: code })) {
-    const n = parseInt(code.split('-')[1], 10) + 1;
-    code = `GC-${String(n).padStart(3, '0')}`;
-  }
-  return code;
-}
 
 // GET /karagars
 router.get('/', auth, async (req, res) => {
@@ -86,94 +51,40 @@ router.get('/:id', auth, async (req, res) => {
 });
 
 // POST /karagars
-router.post(
-  '/',
-  auth,
-  requireRole('admin', 'manager'),
-  (req, res, next) => upload.fields([
-    { name: 'govtIdDocument', maxCount: 1 },
-    { name: 'avatar', maxCount: 1 },
-  ])(req, res, async (err) => {
-    if (err) {
-      await removeUploadedFiles(req);
-      return res.status(400).json({ message: err.message });
+router.post('/', auth, requireRole('admin', 'manager'), profileUpload.fields([
+  { name: 'avatar', maxCount: 1 },
+  { name: 'govtIdDocument', maxCount: 1 },
+]), async (req, res) => {
+  try {
+    const { name, specialization, phone, username, password } = req.body;
+    if (!name || !specialization || !username || !password)
+      return res.status(400).json({ message: 'name, specialization, username and password required' });
+    if (password.length < 6) return res.status(400).json({ message: 'Password must be at least 6 characters' });
+
+    const usernameExists = await User.findOne({ username: username.toLowerCase() });
+    if (usernameExists) return res.status(409).json({ message: 'Username already taken' });
+
+    const lastKaragar = await Karagar.findOne({ employeeCode: /^GC-\d+$/ })
+      .sort({ employeeCode: -1 }).select('employeeCode').lean();
+    const lastNumber = Number(lastKaragar?.employeeCode?.replace('GC-', '')) || 0;
+    const employeeCode = `GC-${String(lastNumber + 1).padLeft(3, '0')}`;
+
+    const avatarFile = req.files?.avatar?.[0];
+    const govtIdFile = req.files?.govtIdDocument?.[0];
+    if (!avatarFile || !govtIdFile) {
+      return res.status(400).json({ message: 'Profile picture and government ID document are required' });
     }
-    next();
-  }),
-  async (req, res) => {
-    try {
-      const { name, specialization, phone, username, password } = req.body;
-      if (!name || !specialization || !username || !password)
-        return respondAfterCleanup(
-          req,
-          res,
-          400,
-          'name, specialization, username and password are required',
-        );
-      if (!username.trim())
-        return respondAfterCleanup(req, res, 400, 'Username is required');
-      if (username.trim().includes(' '))
-        return respondAfterCleanup(req, res, 400, 'Username cannot contain spaces');
-      if (password.length < 6)
-        return respondAfterCleanup(
-          req,
-          res,
-          400,
-          'Password must be at least 6 characters',
-        );
-
-      const normalizedUsername = username.trim().toLowerCase();
-      const usernameTaken = await User.exists({ username: normalizedUsername });
-      if (usernameTaken)
-        return respondAfterCleanup(req, res, 409, 'Username already taken');
-
-      const govtIdDocument = req.files?.govtIdDocument?.[0];
-      const avatar = req.files?.avatar?.[0];
-      if (!govtIdDocument)
-        return respondAfterCleanup(
-          req,
-          res,
-          400,
-          'Government ID document is required',
-        );
-
-      const employeeCode = await generateEmployeeCode();
-
-      const avatarUrl = avatar ? `/uploads/karagars/${avatar.filename}` : undefined;
-      const karagar = await Karagar.create({
-        name,
-        employeeCode,
-        specialization,
-        phone,
-        govtIdDocumentUrl: `/uploads/karagars/${govtIdDocument.filename}`,
-        ...(avatarUrl && { avatarUrl }),
-      });
-
-      try {
-        await User.create({
-          name,
-          username: normalizedUsername,
-          password,
-          role: 'karagar',
-          employeeCode,
-          karagarId: karagar._id,
-          ...(avatarUrl && { avatarUrl }),
-        });
-      } catch (error) {
-        await Karagar.findByIdAndDelete(karagar._id);
-        if (error?.code === 11000) {
-          error.status = 409;
-          error.message = 'Username already taken';
-        }
-        throw error;
-      }
-      res.status(201).json({ data: karagar });
-    } catch (err) {
-      await removeUploadedFiles(req);
-      res.status(err.status || 400).json({ message: err.message });
-    }
-  },
-);
+    const karagar = await Karagar.create({
+      name, employeeCode, specialization, phone,
+      avatarUrl: `/uploads/karagars/${avatarFile.filename}`,
+      govtIdDocumentUrl: `/uploads/karagars/${govtIdFile.filename}`,
+    });
+    await new User({ name, username: username.toLowerCase(), password, role: 'karagar', employeeCode, avatarUrl: karagar.avatarUrl, karagarId: karagar._id }).save();
+    res.status(201).json({ data: karagar });
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
 
 // PATCH /karagars/:id
 router.patch('/:id', auth, requireRole('admin', 'manager'), async (req, res) => {

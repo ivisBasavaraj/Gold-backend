@@ -9,14 +9,14 @@ const receiptSchema = new mongoose.Schema({
   physicalWeightGrams: { type: Number, required: true },
   reversed: { type: Boolean, default: false },
   notes: String,
-  ocrReadingGrams: Number,
-  ocrConfidence: Number,
-  ocrImageUrl: String,
-  ocrCapturedAt: Date,
+  ocrDetectedWeight: { type: Number },
+  ocrConfidence: { type: Number },
+  ocrImageUrl: { type: String },
+  ocrCapturedAt: { type: Date },
   karagarVerified: { type: Boolean, default: false },
-  karagarOcrGrams: Number,
-  karagarOcrImageUrl: String,
-  karagarOcrCapturedAt: Date,
+  karagarOcrGrams: { type: Number },
+  karagarOcrImageUrl: { type: String },
+  karagarOcrCapturedAt: { type: Date },
 }, { timestamps: true });
 
 module.exports = mongoose.model('MaterialReceipt', receiptSchema);

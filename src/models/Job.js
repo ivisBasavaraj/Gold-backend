@@ -12,7 +12,6 @@ const jobSchema = new mongoose.Schema({
   },
   karagarId: { type: mongoose.Schema.Types.ObjectId, ref: 'Karagar', required: true },
   karagarName: { type: String, required: true },
-  meltingRange: { type: String, trim: true, maxlength: 100 },
   issuedWeightGrams: { type: Number, default: 0 },
   returnedWeightGrams: { type: Number, default: 0 },
   notes: String,
@@ -23,6 +22,9 @@ const jobSchema = new mongoose.Schema({
   karagarOcrCapturedAt: { type: Date },
   ocrVerified: { type: Boolean, default: false }, // true when both readings match
   ocrToleranceGrams: { type: Number, default: 0.5 }, // allowed mismatch
+  isDeleted: { type: Boolean, default: false, index: true },
+  deletedAt: { type: Date },
+  deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Job', jobSchema);

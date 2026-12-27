@@ -5,10 +5,20 @@ const Job = require('../models/Job');
 const Karagar = require('../models/Karagar');
 const { Treasury, TreasuryTx } = require('../models/Treasury');
 const { auth, requireRole } = require('../middleware/auth');
-const { createOcrEvidenceUpload } = require('../middleware/ocr-evidence-upload');
+const multer = require('multer');
+const fs = require('fs');
+const path = require('path');
 
-const ocrEvidenceUpload = createOcrEvidenceUpload('receipt-scale');
-const recipientOcrEvidenceUpload = createOcrEvidenceUpload('recipient-receipt-scale');
+const ocrUploadDir = path.join(__dirname, '../../uploads/ocr');
+fs.mkdirSync(ocrUploadDir, { recursive: true });
+const ocrEvidenceUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, ocrUploadDir),
+    filename: (_req, file, cb) => cb(null, `receipt-scale-${Date.now()}-${uuidv4().slice(0, 8)}${path.extname(file.originalname || '') || '.jpg'}`),
+  }),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => cb(null, file.mimetype.startsWith('image/')),
+});
 
 async function withJobTitles(items) {
   const jobIds = [...new Set(items.map((item) => item.jobId.toString()))];
@@ -41,6 +51,10 @@ router.get('/my', auth, async (req, res) => {
 router.get('/', auth, async (req, res) => {
   try {
     const filter = {};
+    if (req.user.role === 'karagar') {
+      if (!req.user.karagarId) return res.status(403).json({ message: 'No karagar profile linked to this account' });
+      filter.karagarId = req.user.karagarId;
+    }
     if (req.query.jobId) filter.jobId = req.query.jobId;
     const limit = parseInt(req.query.limit) || 20;
     const records = await MaterialReceipt.find(filter).sort({ createdAt: -1 }).limit(limit);
@@ -52,149 +66,108 @@ router.get('/', auth, async (req, res) => {
 });
 
 // POST /material-receipts
-router.post(
-  '/',
-  auth,
-  requireRole('admin', 'manager'),
-  ocrEvidenceUpload.single('ocrImage'),
-  async (req, res) => {
-    try {
-      const physicalWeightMg = Number(req.body.physicalWeightMg);
-      const physicalGrams = physicalWeightMg / 1000;
-      const ocrReadingGrams = Number(req.body.ocrReadingGrams);
-      const ocrConfidence =
-        req.body.ocrConfidence == null ? null : Number(req.body.ocrConfidence);
+router.post('/', auth, requireRole('admin', 'manager'), ocrEvidenceUpload.single('ocrImage'), async (req, res) => {
+  try {
+    const job = await Job.findById(req.body.jobId);
+    if (!job) return res.status(404).json({ message: 'Job not found' });
 
-      if (!Number.isFinite(physicalWeightMg) || physicalWeightMg <= 0) {
-        return res.status(400).json({ message: 'A valid physicalWeightMg is required' });
-      }
-      if (!Number.isFinite(ocrReadingGrams) || ocrReadingGrams <= 0) {
-        return res.status(400).json({ message: 'A valid OCR scale reading is required' });
-      }
-      if (
-        ocrConfidence !== null &&
-        (!Number.isFinite(ocrConfidence) || ocrConfidence < 0 || ocrConfidence > 1)
-      ) {
-        return res.status(400).json({ message: 'ocrConfidence must be between 0 and 1' });
-      }
-      if (!req.file) {
-        return res.status(400).json({ message: 'OCR evidence image is required' });
-      }
-
-      const job = await Job.findById(req.body.jobId);
-      if (!job) return res.status(404).json({ message: 'Job not found' });
-
-      const evidenceCapturedAt = new Date();
-      const receipt = await MaterialReceipt.create({
-        transactionId: `REC-${uuidv4().slice(0, 8).toUpperCase()}`,
-        jobId: job._id,
-        karagarId: job.karagarId,
-        karagarName: job.karagarName,
-        receiptType: req.body.receiptType || 'finished',
-        physicalWeightGrams: physicalGrams,
-        notes: req.body.notes,
-        ocrReadingGrams,
-        ocrConfidence,
-        ocrImageUrl: `/uploads/ocr/${req.file.filename}`,
-        ocrCapturedAt: evidenceCapturedAt,
-      });
-
-      const updatedJob = await Job.findByIdAndUpdate(
-        job._id,
-        { $inc: { returnedWeightGrams: physicalGrams } },
-        { new: true }
-      );
-
-      if (updatedJob.returnedWeightGrams >= updatedJob.issuedWeightGrams) {
-        await Job.findByIdAndUpdate(job._id, { status: 'qualityCheck' });
-        await Karagar.findByIdAndUpdate(job.karagarId, { $inc: { activeJobCount: -1 } });
-      }
-
-      await Karagar.findByIdAndUpdate(job.karagarId, {
-        $inc: { totalReturnedGrams: physicalGrams },
-      });
-
-      const treasury = await Treasury.findOne();
-      if (treasury) {
-        const newAvailable = treasury.availableGoldGrams + physicalGrams;
-        const newReturned = treasury.returnedGoldGrams + physicalGrams;
-        await Treasury.findByIdAndUpdate(treasury._id, {
-          availableGoldGrams: newAvailable,
-          returnedGoldGrams: newReturned,
-        });
-        await TreasuryTx.create({
-          type: 'receipt',
-          description: `Gold received from ${job.karagarName} for Job #${job.jobNumber}`,
-          amountMg: physicalWeightMg,
-          balanceAfterMg: newAvailable * 1000,
-        });
-      }
-
-      res.status(201).json({ data: receipt });
-    } catch (err) {
-      res.status(400).json({ message: err.message });
+    // New OCR flow only accepts the reading captured from the scale. Keep the
+    // legacy fields for old clients that do not yet send an image.
+    const ocrGrams = req.body.ocrDetectedWeight == null ? null : Number(req.body.ocrDetectedWeight);
+    const physicalGrams = ocrGrams ?? (req.body.physicalWeightMg
+      ? Number(req.body.physicalWeightMg) / 1000
+      : Number(req.body.physicalWeightGrams));
+    if (!Number.isFinite(physicalGrams) || physicalGrams <= 0) {
+      return res.status(400).json({ message: 'A valid received gold weight is required' });
     }
-  },
-);
-
-router.post(
-  '/:id/verify-ocr',
-  auth,
-  requireRole('karagar'),
-  recipientOcrEvidenceUpload.single('karagarOcrImage'),
-  async (req, res) => {
-    try {
-      const receipt = await MaterialReceipt.findById(req.params.id);
-      if (!receipt) return res.status(404).json({ message: 'Receipt not found' });
-      if (receipt.reversed) {
-        return res.status(400).json({ message: 'A reversed receipt cannot be verified' });
-      }
-
-      const job = await Job.findById(receipt.jobId);
-      if (!job) return res.status(404).json({ message: 'Job not found' });
-      if (String(job.karagarId) !== String(req.user.karagarId)) {
-        return res.status(403).json({ message: 'Only the assigned karagar can verify this receipt' });
-      }
-
-      const karagarOcrGrams = Number(req.body.karagarOcrGrams);
-      if (!Number.isFinite(karagarOcrGrams) || karagarOcrGrams <= 0) {
-        return res.status(400).json({ message: 'karagarOcrGrams required' });
-      }
-      if (!req.file) {
-        return res.status(400).json({ message: 'Karagar OCR evidence image is required' });
-      }
-
-      const managerOcrGrams = receipt.physicalWeightGrams;
-      const tolerance = job.ocrToleranceGrams ?? 0.5;
-      const diff = Math.abs(karagarOcrGrams - managerOcrGrams);
-      const verified = diff <= tolerance;
-      const updatedReceipt = await MaterialReceipt.findByIdAndUpdate(
-        receipt._id,
-        {
-          $set: {
-            karagarVerified: verified,
-            karagarOcrGrams,
-            karagarOcrImageUrl: `/uploads/ocr/${req.file.filename}`,
-            karagarOcrCapturedAt: new Date(),
-          },
-        },
-        { new: true },
-      );
-
-      if (!verified) {
-        return res.status(409).json({
-          message: `Weight mismatch: manager read ${managerOcrGrams}g, you read ${karagarOcrGrams}g (diff ${diff.toFixed(3)}g, tolerance ${tolerance}g)`,
-          data: { verified: false, managerOcrGrams, karagarOcrGrams, diff, tolerance },
-        });
-      }
-
-      return res.json({
-        data: { verified: true, managerOcrGrams, karagarOcrGrams, diff, receipt: updatedReceipt },
-      });
-    } catch (err) {
-      return res.status(500).json({ message: err.message });
+    if (ocrGrams != null && !req.file) {
+      return res.status(400).json({ message: 'OCR evidence image is required' });
     }
-  },
-);
+
+    const receipt = await MaterialReceipt.create({
+      transactionId: `REC-${uuidv4().slice(0, 8).toUpperCase()}`,
+      jobId: job._id,
+      karagarId: job.karagarId,
+      karagarName: job.karagarName,
+      receiptType: req.body.receiptType || 'finished',
+      physicalWeightGrams: physicalGrams,
+      notes: req.body.notes,
+      ocrDetectedWeight: ocrGrams,
+      ocrConfidence: req.body.ocrConfidence == null ? undefined : Number(req.body.ocrConfidence),
+      ocrImageUrl: req.file ? `/uploads/ocr/${req.file.filename}` : undefined,
+      ocrCapturedAt: req.file ? new Date() : undefined,
+    });
+
+    // Update job returned weight
+    const updatedJob = await Job.findByIdAndUpdate(
+      job._id,
+      { $inc: { returnedWeightGrams: physicalGrams } },
+      { new: true }
+    );
+
+    // Mark job completed if fully returned
+    if (updatedJob.returnedWeightGrams >= updatedJob.issuedWeightGrams) {
+      await Job.findByIdAndUpdate(job._id, { status: 'qualityCheck' });
+      await Karagar.findByIdAndUpdate(job.karagarId, { $inc: { activeJobCount: -1 } });
+    }
+
+    // Update karagar totals
+    await Karagar.findByIdAndUpdate(job.karagarId, {
+      $inc: { totalReturnedGrams: physicalGrams },
+    });
+
+    // Update treasury
+    const treasury = await Treasury.findOne();
+    if (treasury) {
+      const newAvailable = treasury.availableGoldGrams + physicalGrams;
+      const newReturned = treasury.returnedGoldGrams + physicalGrams;
+      await Treasury.findByIdAndUpdate(treasury._id, {
+        availableGoldGrams: newAvailable,
+        returnedGoldGrams: newReturned,
+      });
+      await TreasuryTx.create({
+        type: 'receipt',
+        description: `Gold received from ${job.karagarName} for Job #${job.jobNumber}`,
+        amountMg: physicalGrams * 1000,
+        balanceAfterMg: newAvailable * 1000,
+      });
+    }
+
+    res.status(201).json({ data: receipt });
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
+// POST /material-receipts/:id/verify-ocr — Karagar independently verifies a
+// receipt's recorded scale weight. Unlike issuance approval, this is the
+// transaction verification state used by the receipt history table.
+router.post('/:id/verify-ocr', auth, ocrEvidenceUpload.single('karagarOcrImage'), async (req, res) => {
+  try {
+    const receipt = await MaterialReceipt.findOne({ _id: req.params.id, reversed: false });
+    if (!receipt) return res.status(404).json({ message: 'Receipt not found' });
+    if (!req.user.karagarId || String(receipt.karagarId) !== String(req.user.karagarId)) {
+      return res.status(403).json({ message: 'Only the assigned karagar can verify this receipt' });
+    }
+    const detected = Number(req.body.karagarOcrGrams);
+    if (!Number.isFinite(detected) || detected <= 0 || !req.file) {
+      return res.status(400).json({ message: 'A scale reading and evidence image are required' });
+    }
+    const difference = Math.abs(detected - receipt.physicalWeightGrams);
+    const tolerance = 0.5;
+    if (difference > tolerance) {
+      return res.status(409).json({
+        message: `Weight mismatch: recorded ${receipt.physicalWeightGrams}g, you read ${detected}g`,
+        data: { recordedWeightGrams: receipt.physicalWeightGrams, karagarOcrGrams: detected, diff: difference, tolerance },
+      });
+    }
+    receipt.karagarVerified = true;
+    receipt.karagarOcrGrams = detected;
+    receipt.karagarOcrImageUrl = `/uploads/ocr/${req.file.filename}`;
+    receipt.karagarOcrCapturedAt = new Date();
+    await receipt.save();
+    res.json({ data: receipt });
+  } catch (err) { res.status(400).json({ message: err.message }); }
+});
 
 module.exports = router;

@@ -93,9 +93,11 @@ router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
     if (!karagarId || !periodStart || !periodEnd)
       return res.status(400).json({ message: 'karagarId, periodStart, periodEnd required' });
 
-    const paid = Number(paidRupees);
-    if (!Number.isFinite(paid) || paid <= 0)
-      return res.status(400).json({ message: 'paidRupees must be a positive number' });
+    // A zero amount represents a valid draft payroll. Positive values keep
+    // the existing one-step generate-and-pay workflow.
+    const paid = Number(paidRupees ?? 0);
+    if (!Number.isFinite(paid) || paid < 0)
+      return res.status(400).json({ message: 'paidRupees must be zero or positive' });
 
     const karagar = await Karagar.findById(karagarId);
     if (!karagar) return res.status(404).json({ message: 'Karagar not found' });
@@ -117,7 +119,7 @@ router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
     const advanceDeduction = pendingAdvances.reduce((s, a) => s + (a.amountRupees - a.repaidRupees), 0);
 
     const netPayable = Math.max(0, paid - advanceDeduction);
-    const status = paid >= netPayable ? 'paid' : 'partiallyPaid';
+    const status = paid <= 0 ? 'draft' : (paid >= netPayable ? 'paid' : 'partiallyPaid');
 
     const payroll = await Payroll.create({
       karagarId: karagar._id,
@@ -172,6 +174,10 @@ router.get('/my', auth, async (req, res) => {
 router.get('/', auth, async (req, res) => {
   try {
     const filter = {};
+    if (req.user.role === 'karagar') {
+      if (!req.user.karagarId) return res.status(403).json({ message: 'No karagar profile linked to this account' });
+      filter.karagarId = req.user.karagarId;
+    }
     if (req.query.karagarId) filter.karagarId = req.query.karagarId;
     const items = await Payroll.find(filter).sort({ createdAt: -1 });
     res.json({ data: { items, total: items.length } });
@@ -185,6 +191,7 @@ router.get('/:id', auth, async (req, res) => {
   try {
     const payroll = await Payroll.findById(req.params.id);
     if (!payroll) return res.status(404).json({ message: 'Payroll not found' });
+    if (req.user.role === 'karagar' && String(payroll.karagarId) !== String(req.user.karagarId)) return res.status(403).json({ message: 'Forbidden' });
     res.json({ data: payroll });
   } catch (err) {
     res.status(500).json({ message: err.message });

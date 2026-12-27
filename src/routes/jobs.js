@@ -1,11 +1,12 @@
 const router = require('express').Router();
 const Job = require('../models/Job');
 const Karagar = require('../models/Karagar');
+const { auth, requireRole } = require('../middleware/auth');
+const multer = require('multer');
 const fs = require('fs');
 const path = require('path');
-const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
-const { auth, requireRole } = require('../middleware/auth');
+const MaterialIssuance = require('../models/MaterialIssuance');
 
 const verificationUploadDir = path.join(__dirname, '../../uploads/ocr');
 fs.mkdirSync(verificationUploadDir, { recursive: true });
@@ -27,13 +28,27 @@ function toGrams(job) {
   return j;
 }
 
+// A Karagar may start after either the legacy OCR match or an explicit manual
+// verification of the most recently issued gold transaction.
+async function canStartIssuedGoldJob(job) {
+  if (job.managerOcrGrams == null || job.ocrVerified) return true;
+  const latestIssuance = await MaterialIssuance.findOne({
+    jobId: job._id,
+    reversed: false,
+  }).sort({ createdAt: -1 }).select('verificationStatus').lean();
+  return latestIssuance?.verificationStatus === 'Verified';
+}
+
 // GET /jobs
 router.get('/', auth, async (req, res) => {
   try {
-    const filter = {};
+    const filter = { isDeleted: { $ne: true } };
+    if (req.user.role === 'karagar') {
+      if (!req.user.karagarId) return res.status(403).json({ message: 'No karagar profile linked to this account' });
+      filter.karagarId = req.user.karagarId;
+    }
     if (req.query.status) filter.status = req.query.status;
     if (req.query.karagarId) filter.karagarId = req.query.karagarId;
-    if (req.query.meltingGroup) filter.meltingGroup = req.query.meltingGroup;
     if (req.query.search) filter.$or = [
       { title: { $regex: req.query.search, $options: 'i' } },
       { jobNumber: { $regex: req.query.search, $options: 'i' } },
@@ -56,7 +71,7 @@ router.get('/', auth, async (req, res) => {
 // GET /jobs/my-jobs
 router.get('/my-jobs', auth, async (req, res) => {
   try {
-    const filter = req.user.karagarId ? { karagarId: req.user.karagarId } : {};
+    const filter = { isDeleted: { $ne: true }, ...(req.user.karagarId ? { karagarId: req.user.karagarId } : {}) };
     const jobs = await Job.find(filter).sort({ createdAt: -1 });
     res.json({ data: { items: jobs.map(toGrams), total: jobs.length } });
   } catch (err) {
@@ -67,8 +82,11 @@ router.get('/my-jobs', auth, async (req, res) => {
 // GET /jobs/:id
 router.get('/:id', auth, async (req, res) => {
   try {
-    const job = await Job.findById(req.params.id);
+    const job = await Job.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!job) return res.status(404).json({ message: 'Job not found' });
+    if (req.user.karagarId && String(job.karagarId) !== String(req.user.karagarId)) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
     res.json({ data: toGrams(job) });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -78,14 +96,6 @@ router.get('/:id', auth, async (req, res) => {
 // POST /jobs
 router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
   try {
-    if (req.body.meltingRange != null && typeof req.body.meltingRange !== 'string') {
-      return res.status(400).json({ message: 'meltingRange must be a string' });
-    }
-    const meltingRange = req.body.meltingRange?.trim() || undefined;
-    if (meltingRange && meltingRange.length > 100) {
-      return res.status(400).json({ message: 'meltingRange must be 100 characters or fewer' });
-    }
-
     const karagar = await Karagar.findById(req.body.karagarId);
     if (!karagar) return res.status(404).json({ message: 'Karagar not found' });
     if (!karagar.isActive) return res.status(400).json({ message: 'Karagar is inactive' });
@@ -100,7 +110,6 @@ router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
       dueDate: req.body.dueDate,
       karagarId: karagar._id,
       karagarName: karagar.name,
-      meltingRange,
       notes: req.body.notes,
     });
 
@@ -112,74 +121,92 @@ router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
 });
 
 // POST /jobs/:id/verify-ocr — karagar scans scale to verify weight matches manager's reading
-router.post(
-  '/:id/verify-ocr',
-  auth,
-  requireRole('karagar'),
-  verificationEvidenceUpload.single('karagarOcrImage'),
-  async (req, res) => {
-    try {
-      const job = await Job.findById(req.params.id);
-      if (!job) return res.status(404).json({ message: 'Job not found' });
-      if (!req.user.karagarId || String(job.karagarId) !== String(req.user.karagarId)) {
-        return res.status(403).json({ message: 'Only the assigned karagar can verify this issuance' });
-      }
-
-      const karagarOcrGrams = Number(req.body.karagarOcrGrams);
-      if (!Number.isFinite(karagarOcrGrams) || karagarOcrGrams <= 0) {
-        return res.status(400).json({ message: 'karagarOcrGrams required' });
-      }
-      if (!req.file) {
-        return res.status(400).json({ message: 'Karagar OCR evidence image is required' });
-      }
-
-      const verificationEvidence = {
-        karagarOcrGrams,
-        karagarOcrImageUrl: `/uploads/ocr/${req.file.filename}`,
-        karagarOcrCapturedAt: new Date(),
-      };
-
-      // If manager did not scan, skip verification and allow start
-      if (job.managerOcrGrams == null) {
-        await Job.findByIdAndUpdate(job._id, { ...verificationEvidence, ocrVerified: true });
-        return res.json({ data: { verified: true, message: 'No manager OCR on record — verification skipped' } });
-      }
-
-      const tolerance = job.ocrToleranceGrams ?? 0.5;
-      const diff = Math.abs(karagarOcrGrams - job.managerOcrGrams);
-      const verified = diff <= tolerance;
-
-      await Job.findByIdAndUpdate(job._id, { ...verificationEvidence, ocrVerified: verified });
-
-      if (!verified) {
-        return res.status(409).json({
-          message: `Weight mismatch: manager read ${job.managerOcrGrams}g, you read ${karagarOcrGrams}g (diff ${diff.toFixed(3)}g, tolerance ${tolerance}g)`,
-          data: { verified: false, managerOcrGrams: job.managerOcrGrams, karagarOcrGrams, diff, tolerance },
-        });
-      }
-
-      res.json({ data: { verified: true, managerOcrGrams: job.managerOcrGrams, karagarOcrGrams, diff } });
-    } catch (err) {
-      res.status(500).json({ message: err.message });
-    }
-  },
-);
-
-// Compatibility endpoint used by the Flutter job details screen.
-router.post('/:id/status', auth, async (req, res) => {
+router.post('/:id/verify-ocr', auth, verificationEvidenceUpload.single('karagarOcrImage'), async (req, res) => {
   try {
     const job = await Job.findById(req.params.id);
     if (!job) return res.status(404).json({ message: 'Job not found' });
-    if (req.body.status === 'inProgress' && job.managerOcrGrams != null && !job.ocrVerified) {
-      return res.status(409).json({ message: 'Karagar scale verification is required before starting this job' });
+    if (!req.user.karagarId || String(job.karagarId) !== String(req.user.karagarId)) {
+      return res.status(403).json({ message: 'Only the assigned karagar can verify this issuance' });
     }
 
-    job.status = req.body.status;
-    await job.save();
-    res.json({ data: toGrams(job) });
+    const karagarOcrGrams = Number(req.body.karagarOcrGrams);
+    if (!Number.isFinite(karagarOcrGrams) || karagarOcrGrams <= 0)
+      return res.status(400).json({ message: 'karagarOcrGrams required' });
+    if (!req.file) return res.status(400).json({ message: 'Karagar OCR evidence image is required' });
+
+    const verificationEvidence = {
+      karagarOcrGrams,
+      karagarOcrImageUrl: `/uploads/ocr/${req.file.filename}`,
+      karagarOcrCapturedAt: new Date(),
+    };
+
+    // If manager did not scan, skip verification and allow start
+    if (job.managerOcrGrams == null) {
+      await Job.findByIdAndUpdate(job._id, { ...verificationEvidence, ocrVerified: true });
+      return res.json({ data: { verified: true, message: 'No manager OCR on record — verification skipped' } });
+    }
+
+    const tolerance = job.ocrToleranceGrams ?? 0.5;
+    const diff = Math.abs(karagarOcrGrams - job.managerOcrGrams);
+    const verified = diff <= tolerance;
+
+    await Job.findByIdAndUpdate(job._id, { ...verificationEvidence, ocrVerified: verified });
+
+    if (!verified) {
+      return res.status(409).json({
+        message: `Weight mismatch: manager read ${job.managerOcrGrams}g, you read ${karagarOcrGrams}g (diff ${diff.toFixed(3)}g, tolerance ${tolerance}g)`,
+        data: { verified: false, managerOcrGrams: job.managerOcrGrams, karagarOcrGrams, diff, tolerance },
+      });
+    }
+
+    res.json({ data: { verified: true, managerOcrGrams: job.managerOcrGrams, karagarOcrGrams, diff } });
   } catch (err) {
-    res.status(400).json({ message: err.message });
+    res.status(500).json({ message: err.message });
   }
+});
+
+// POST /jobs/:id/issuances/:issuanceId/verify-ocr
+// Records OCR evidence per issuance. It never changes manual approval status.
+router.post('/:id/issuances/:issuanceId/verify-ocr', auth, verificationEvidenceUpload.single('karagarOcrImage'), async (req, res) => {
+  try {
+    const job = await Job.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+    if (!req.user.karagarId || String(job.karagarId) !== String(req.user.karagarId)) return res.status(403).json({ message: 'Only the assigned karagar can verify this issuance' });
+    const issuance = await MaterialIssuance.findOne({ _id: req.params.issuanceId, jobId: job._id, reversed: false });
+    if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
+    const detected = Number(req.body.karagarOcrGrams);
+    if (!Number.isFinite(detected) || detected <= 0 || !req.file) return res.status(400).json({ message: 'A scale reading and evidence image are required' });
+    const difference = Math.abs(detected - issuance.physicalWeightGrams);
+    const match = difference <= (job.ocrToleranceGrams ?? 0.5);
+    const imageUrl = `/uploads/ocr/${req.file.filename}`;
+    issuance.ocrDetectedWeight = detected;
+    issuance.karagarOcrImageUrl = imageUrl;
+    issuance.karagarOcrCapturedAt = new Date();
+    issuance.ocrDifferenceGrams = difference;
+    issuance.ocrMatch = match;
+    issuance.verificationHistory.push({ status: issuance.verificationStatus, ocrDetectedWeight: detected, ocrImageUrl: imageUrl, ocrMatch: match, differenceGrams: difference, actedBy: req.user._id });
+    await issuance.save();
+    res.json({ data: { managerIssuedWeight: issuance.physicalWeightGrams, ocrDetectedWeight: detected, difference, ocrMatch: match, verificationStatus: issuance.verificationStatus } });
+  } catch (err) { res.status(400).json({ message: err.message }); }
+});
+
+// PATCH /jobs/:id/issuances/:issuanceId/verification
+router.patch('/:id/issuances/:issuanceId/verification', auth, async (req, res) => {
+  try {
+    const job = await Job.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+    if (!req.user.karagarId || String(job.karagarId) !== String(req.user.karagarId)) return res.status(403).json({ message: 'Only the assigned karagar can confirm this issuance' });
+    const status = req.body.status;
+    if (!['Verified', 'Rejected'].includes(status)) return res.status(400).json({ message: 'Status must be Verified or Rejected' });
+    const issuance = await MaterialIssuance.findOne({ _id: req.params.issuanceId, jobId: job._id, reversed: false });
+    if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
+    issuance.verificationStatus = status;
+    issuance.verifiedBy = req.user._id;
+    issuance.verifiedAt = new Date();
+    issuance.verificationHistory.push({ status, ocrDetectedWeight: issuance.ocrDetectedWeight, ocrImageUrl: issuance.karagarOcrImageUrl, ocrMatch: issuance.ocrMatch, differenceGrams: issuance.ocrDifferenceGrams, actedBy: req.user._id, note: req.body.note });
+    await issuance.save();
+    res.json({ data: issuance });
+  } catch (err) { res.status(400).json({ message: err.message }); }
 });
 
 // PATCH /jobs/:id
@@ -189,6 +216,11 @@ router.patch('/:id', auth, async (req, res) => {
     const update = {};
     allowed.forEach(f => { if (req.body[f] !== undefined) update[f] = req.body[f]; });
 
+    const currentJob = await Job.findById(req.params.id);
+    if (!currentJob) return res.status(404).json({ message: 'Job not found' });
+    if (update.status === 'inProgress' && !(await canStartIssuedGoldJob(currentJob))) {
+      return res.status(409).json({ message: 'Karagar scale verification is required before starting this job' });
+    }
     const job = await Job.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
     if (!job) return res.status(404).json({ message: 'Job not found' });
 
@@ -201,6 +233,35 @@ router.patch('/:id', auth, async (req, res) => {
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
+});
+
+// Compatibility endpoint used by the Flutter job screen.
+router.post('/:id/status', auth, async (req, res) => {
+  try {
+    const job = await Job.findById(req.params.id);
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+    if (req.body.status === 'inProgress' && !(await canStartIssuedGoldJob(job))) {
+      return res.status(409).json({ message: 'Karagar scale verification is required before starting this job' });
+    }
+    job.status = req.body.status;
+    await job.save();
+    res.json({ data: toGrams(job) });
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
+// DELETE /jobs/:id — manager soft delete. Gold transactions remain intact.
+router.delete('/:id', auth, requireRole('manager', 'admin'), async (req, res) => {
+  try {
+    const job = await Job.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!job) return res.status(404).json({ message: 'Job not found' });
+    job.isDeleted = true;
+    job.deletedAt = new Date();
+    job.deletedBy = req.user._id;
+    await job.save();
+    res.json({ data: { id: job._id, jobNumber: job.jobNumber, isDeleted: true } });
+  } catch (err) { res.status(400).json({ message: err.message }); }
 });
 
 module.exports = router;

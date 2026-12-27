@@ -11,11 +11,28 @@ const issuanceSchema = new mongoose.Schema({
   managerOcrGrams: { type: Number },
   ocrConfidence: { type: Number },
   ocrImageUrl: { type: String },
+  // Server time at which the supporting scale image was received. This is
+  // deliberately server-generated rather than supplied by the device.
   ocrCapturedAt: { type: Date },
-  karagarVerified: { type: Boolean, default: false },
-  karagarOcrGrams: { type: Number },
+  // OCR evidence and the recipient's explicit decision are separate.
+  ocrDetectedWeight: { type: Number },
   karagarOcrImageUrl: { type: String },
   karagarOcrCapturedAt: { type: Date },
+  ocrMatch: { type: Boolean },
+  ocrDifferenceGrams: { type: Number },
+  verificationStatus: { type: String, enum: ['Pending', 'Verified', 'Rejected'], default: 'Pending' },
+  verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  verifiedAt: { type: Date },
+  verificationHistory: [{
+    status: { type: String, enum: ['Pending', 'Verified', 'Rejected'], required: true },
+    ocrDetectedWeight: Number,
+    ocrImageUrl: String,
+    ocrMatch: Boolean,
+    differenceGrams: Number,
+    actedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    actedAt: { type: Date, default: Date.now },
+    note: String,
+  }],
 }, { timestamps: true });
 
 module.exports = mongoose.model('MaterialIssuance', issuanceSchema);
