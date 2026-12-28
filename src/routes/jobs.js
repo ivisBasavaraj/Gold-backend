@@ -166,18 +166,25 @@ router.post('/:id/verify-ocr', auth, verificationEvidenceUpload.single('karagarO
 });
 
 // POST /jobs/:id/issuances/:issuanceId/verify-ocr
-// Records OCR evidence per issuance. It never changes manual approval status.
+// Compare the karagar's scale scan with this manager-issued OCR weight.
 router.post('/:id/issuances/:issuanceId/verify-ocr', auth, verificationEvidenceUpload.single('karagarOcrImage'), async (req, res) => {
   try {
     const job = await Job.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!job) return res.status(404).json({ message: 'Job not found' });
-    if (!req.user.karagarId || String(job.karagarId) !== String(req.user.karagarId)) return res.status(403).json({ message: 'Only the assigned karagar can verify this issuance' });
+    if (!req.user.karagarId || String(job.karagarId) !== String(req.user.karagarId)) {
+      return res.status(403).json({ message: 'Only the assigned karagar can verify this issuance' });
+    }
     const issuance = await MaterialIssuance.findOne({ _id: req.params.issuanceId, jobId: job._id, reversed: false });
     if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
     const detected = Number(req.body.karagarOcrGrams);
-    if (!Number.isFinite(detected) || detected <= 0 || !req.file) return res.status(400).json({ message: 'A scale reading and evidence image are required' });
-    const difference = Math.abs(detected - issuance.physicalWeightGrams);
-    const match = difference <= (job.ocrToleranceGrams ?? 0.5);
+    if (!Number.isFinite(detected) || detected <= 0 || !req.file) {
+      return res.status(400).json({ message: 'A scale reading and evidence image are required' });
+    }
+
+    const managerOcrGrams = issuance.managerOcrGrams ?? issuance.physicalWeightGrams;
+    const tolerance = job.ocrToleranceGrams ?? 0.5;
+    const difference = Math.abs(detected - managerOcrGrams);
+    const match = difference <= tolerance;
     const imageUrl = `/uploads/ocr/${req.file.filename}`;
     issuance.ocrDetectedWeight = detected;
     issuance.karagarOcrImageUrl = imageUrl;
@@ -186,7 +193,23 @@ router.post('/:id/issuances/:issuanceId/verify-ocr', auth, verificationEvidenceU
     issuance.ocrMatch = match;
     issuance.verificationHistory.push({ status: issuance.verificationStatus, ocrDetectedWeight: detected, ocrImageUrl: imageUrl, ocrMatch: match, differenceGrams: difference, actedBy: req.user._id });
     await issuance.save();
-    res.json({ data: { managerIssuedWeight: issuance.physicalWeightGrams, ocrDetectedWeight: detected, difference, ocrMatch: match, verificationStatus: issuance.verificationStatus } });
+
+    const comparison = {
+      managerOcrGrams,
+      karagarOcrGrams: detected,
+      diff: difference,
+      tolerance,
+      ocrMatch: match,
+      verificationStatus: issuance.verificationStatus,
+    };
+    if (!match) {
+      return res.status(409).json({
+        message: `Weight mismatch: manager read ${managerOcrGrams}g, you read ${detected}g (diff ${difference.toFixed(3)}g, tolerance ${tolerance}g)`,
+        data: comparison,
+      });
+    }
+
+    res.json({ data: { verified: true, ...comparison } });
   } catch (err) { res.status(400).json({ message: err.message }); }
 });
 
