@@ -67,16 +67,16 @@ router.post('/', auth, requireRole('admin', 'manager'), profileUpload.fields([
     const lastKaragar = await Karagar.findOne({ employeeCode: /^GC-\d+$/ })
       .sort({ employeeCode: -1 }).select('employeeCode').lean();
     const lastNumber = Number(lastKaragar?.employeeCode?.replace('GC-', '')) || 0;
-    const employeeCode = `GC-${String(lastNumber + 1).padLeft(3, '0')}`;
+    const employeeCode = `GC-${String(lastNumber + 1).padStart(3, '0')}`;
 
     const avatarFile = req.files?.avatar?.[0];
     const govtIdFile = req.files?.govtIdDocument?.[0];
-    if (!avatarFile || !govtIdFile) {
-      return res.status(400).json({ message: 'Profile picture and government ID document are required' });
+    if (!govtIdFile) {
+      return res.status(400).json({ message: 'Government ID document is required' });
     }
     const karagar = await Karagar.create({
       name, employeeCode, specialization, phone,
-      avatarUrl: `/uploads/karagars/${avatarFile.filename}`,
+      avatarUrl: avatarFile ? `/uploads/karagars/${avatarFile.filename}` : undefined,
       govtIdDocumentUrl: `/uploads/karagars/${govtIdFile.filename}`,
     });
     await new User({ name, username: username.toLowerCase(), password, role: 'karagar', employeeCode, avatarUrl: karagar.avatarUrl, karagarId: karagar._id }).save();
