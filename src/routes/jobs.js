@@ -7,6 +7,8 @@ const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const MaterialIssuance = require('../models/MaterialIssuance');
+const MaterialReceipt = require('../models/MaterialReceipt');
+const { Treasury, TreasuryTx } = require('../models/Treasury');
 
 const verificationUploadDir = path.join(__dirname, '../../uploads/ocr');
 fs.mkdirSync(verificationUploadDir, { recursive: true });
@@ -274,11 +276,49 @@ router.post('/:id/status', auth, async (req, res) => {
   }
 });
 
-// DELETE /jobs/:id — manager soft delete. Gold transactions remain intact.
+// DELETE /jobs/:id — manager soft delete. Keep transactions for audit, but
+// reverse their effect on custody and treasury totals.
 router.delete('/:id', auth, requireRole('manager', 'admin'), async (req, res) => {
   try {
     const job = await Job.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!job) return res.status(404).json({ message: 'Job not found' });
+
+    const [issuances, receipts] = await Promise.all([
+      MaterialIssuance.find({ jobId: job._id, reversed: { $ne: true } }),
+      MaterialReceipt.find({ jobId: job._id, reversed: { $ne: true } }),
+    ]);
+    const issuedGrams = issuances.reduce((sum, item) => sum + item.physicalWeightGrams, 0);
+    const returnedGrams = receipts.reduce((sum, item) => sum + item.physicalWeightGrams, 0);
+
+    await Promise.all([
+      MaterialIssuance.updateMany({ jobId: job._id, reversed: { $ne: true } }, { $set: { reversed: true } }),
+      MaterialReceipt.updateMany({ jobId: job._id, reversed: { $ne: true } }, { $set: { reversed: true } }),
+    ]);
+
+    if (issuedGrams || returnedGrams) {
+      await Karagar.findByIdAndUpdate(job.karagarId, {
+        $inc: { totalIssuedGrams: -issuedGrams, totalReturnedGrams: -returnedGrams },
+      });
+
+      const treasury = await Treasury.findOne();
+      if (treasury) {
+        treasury.availableGoldGrams += issuedGrams - returnedGrams;
+        treasury.issuedGoldGrams = Math.max(0, treasury.issuedGoldGrams - issuedGrams);
+        treasury.returnedGoldGrams = Math.max(0, treasury.returnedGoldGrams - returnedGrams);
+        await treasury.save();
+        await TreasuryTx.create({
+          type: 'adjustment',
+          description: `Job #${job.jobNumber} removed; material transactions reversed`,
+          amountMg: (issuedGrams - returnedGrams) * 1000,
+          balanceAfterMg: treasury.availableGoldGrams * 1000,
+          performedBy: req.user.name,
+        });
+      }
+    }
+
+    if (!['completed', 'cancelled'].includes(job.status)) {
+      await Karagar.findByIdAndUpdate(job.karagarId, { $inc: { activeJobCount: -1 } });
+    }
     job.isDeleted = true;
     job.deletedAt = new Date();
     job.deletedBy = req.user._id;
