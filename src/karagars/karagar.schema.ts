@@ -20,6 +20,9 @@ export class Karagar {
   @Prop()
   avatarUrl?: string;
 
+  @Prop()
+  govtIdDocumentUrl?: string;
+
   @Prop({ required: true })
   govtIdDocumentUrl: string;
 

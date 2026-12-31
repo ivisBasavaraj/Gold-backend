@@ -20,7 +20,7 @@ export class MaterialIssuanceService {
   async findAll(query: IssuanceQueryDto) {
     const page = parseInt(query.page ?? '1', 10);
     const limit = parseInt(query.limit ?? '20', 10);
-    const filter: Record<string, unknown> = {};
+    const filter: Record<string, unknown> = { reversed: { $ne: true } };
     if (query.jobId) filter['jobId'] = new Types.ObjectId(query.jobId);
     if (query.karagarId) filter['karagarId'] = new Types.ObjectId(query.karagarId);
 
@@ -70,6 +70,51 @@ export class MaterialIssuanceService {
     // Record treasury debit
     await this.treasuryService.recordIssuance(
       dto.physicalWeightMg,
+      issuance._id as Types.ObjectId,
+      new Types.ObjectId(userId),
+    );
+
+    return issuance.toObject();
+  }
+
+  async reverify(id: string, userId: string) {
+    const issuance = await this.issuanceModel.findById(id);
+    if (!issuance) throw new NotFoundException('Issuance not found.');
+    if (issuance.reversed) throw new BadRequestException('Cannot reverify a reversed issuance.');
+
+    issuance.karagarVerified = false;
+    issuance.verificationStatus = 'Reverification';
+    await issuance.save();
+
+    await this.jobModel.findByIdAndUpdate(issuance.jobId, {
+      status: 'assigned',
+      ocrVerified: false,
+    });
+
+    return issuance.toObject();
+  }
+
+  async deleteIssuance(id: string, reason: string, userId: string) {
+    const cleanReason = reason?.trim();
+    if (!cleanReason) throw new BadRequestException('Deletion reason is required.');
+
+    const issuance = await this.issuanceModel.findById(id);
+    if (!issuance) throw new NotFoundException('Issuance not found.');
+    if (issuance.reversed) throw new BadRequestException('Issuance is already deleted.');
+
+    issuance.reversed = true;
+    issuance.reversedAt = new Date();
+    issuance.reversedBy = new Types.ObjectId(userId);
+    issuance.reversalReason = cleanReason;
+    await issuance.save();
+
+    await this.jobModel.findByIdAndUpdate(issuance.jobId, {
+      $inc: { totalIssuedMg: -issuance.physicalWeightMg },
+      status: 'assigned',
+    });
+
+    await this.treasuryService.recordReceipt(
+      issuance.physicalWeightMg,
       issuance._id as Types.ObjectId,
       new Types.ObjectId(userId),
     );

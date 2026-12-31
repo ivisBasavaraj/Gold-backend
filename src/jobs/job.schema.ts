@@ -47,6 +47,9 @@ export class Job {
 
   @Prop({ default: 0 })
   totalReturnedMg: number;
+
+  @Prop({ trim: true, default: null })
+  meltingRange?: string;
 }
 
 export const JobSchema = SchemaFactory.createForClass(Job);

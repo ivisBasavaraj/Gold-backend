@@ -9,6 +9,7 @@ const userSchema = new mongoose.Schema({
   employeeCode: String,
   avatarUrl: String,
   karagarId: { type: mongoose.Schema.Types.ObjectId, ref: 'Karagar' },
+  isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 
 userSchema.pre('save', async function () {

@@ -29,14 +29,21 @@ export class KaragarsService {
       ];
     }
     if (query.meltingGroup) filter['meltingGroup'] = query.meltingGroup;
-    if (query.isActive !== undefined) filter['isActive'] = query.isActive === 'true';
+    if (query.isActive !== undefined) {
+      filter['isActive'] = query.isActive === 'true';
+    } else {
+      filter['isActive'] = true;
+    }
 
     const [karagars, total] = await Promise.all([
       this.karagarModel.find(filter).skip(skip).limit(limit).lean(),
       this.karagarModel.countDocuments(filter),
     ]);
 
-    const enriched = await Promise.all(karagars.map(k => this.enrichWithStats(k)));
+    const enriched = await Promise.all(karagars.map(k => this.enrichWithStats({
+      ...k,
+      isActive: k.isActive === true,
+    })));
 
     return {
       items: enriched,
@@ -50,7 +57,7 @@ export class KaragarsService {
   async findOne(id: string) {
     const karagar = await this.karagarModel.findById(id).lean();
     if (!karagar) throw new NotFoundException('Karagar not found.');
-    return this.enrichWithStats(karagar);
+    return this.enrichWithStats({ ...karagar, isActive: karagar.isActive === true });
   }
 
   async create(dto: CreateKaragarDto) {
@@ -68,13 +75,20 @@ export class KaragarsService {
       if (exists) throw new ConflictException(`Employee code ${employeeCode} already exists.`);
     }
     const karagar = await this.karagarModel.create({ ...dto, employeeCode });
-    return karagar.toObject();
+    const object = karagar.toObject();
+    return { ...object, isActive: object.isActive === true };
+  }
+
+  async remove(id: string) {
+    const karagar = await this.karagarModel.findByIdAndUpdate(id, { isActive: false }, { new: true }).lean();
+    if (!karagar) throw new NotFoundException('Karagar not found.');
+    return { ...karagar, isActive: false };
   }
 
   async update(id: string, dto: UpdateKaragarDto) {
     const karagar = await this.karagarModel.findByIdAndUpdate(id, dto, { new: true }).lean();
     if (!karagar) throw new NotFoundException('Karagar not found.');
-    return karagar;
+    return { ...karagar, isActive: karagar.isActive === true };
   }
 
   private async enrichWithStats(karagar: Record<string, unknown>) {

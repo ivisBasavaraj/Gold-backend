@@ -30,11 +30,23 @@ export class MaterialIssuance {
   @Prop()
   ocrExtractedWeightMg?: number;
 
+  @Prop({ default: false })
+  karagarVerified: boolean;
+
+  @Prop({ enum: ['Pending', 'Reverification', 'Verified', 'Rejected'], default: 'Pending' })
+  verificationStatus: 'Pending' | 'Reverification' | 'Verified' | 'Rejected';
+
   @Prop()
   notes?: string;
 
   @Prop({ default: false })
   reversed: boolean;
+
+  @Prop()
+  reversedAt?: Date;
+
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  reversedBy?: Types.ObjectId;
 
   @Prop()
   reversalReason?: string;

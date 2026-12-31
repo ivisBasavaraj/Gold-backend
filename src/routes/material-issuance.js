@@ -39,7 +39,7 @@ router.get('/my', auth, async (req, res) => {
     if (!req.user.karagarId) {
       return res.status(403).json({ message: 'No karagar profile linked to this account' });
     }
-    const filter = { karagarId: req.user.karagarId };
+    const filter = { karagarId: req.user.karagarId, reversed: { $ne: true } };
     if (req.query.jobId) filter.jobId = req.query.jobId;
     const limit = parseInt(req.query.limit) || 100;
     const records = await MaterialIssuance.find(filter).sort({ createdAt: -1 }).limit(limit);
@@ -53,7 +53,7 @@ router.get('/my', auth, async (req, res) => {
 // GET /material-issuance
 router.get('/', auth, async (req, res) => {
   try {
-    const filter = {};
+    const filter = { reversed: { $ne: true } };
     if (req.user.role === 'karagar') {
       if (!req.user.karagarId) return res.status(403).json({ message: 'No karagar profile linked to this account' });
       filter.karagarId = req.user.karagarId;
@@ -137,6 +137,115 @@ router.post('/', auth, requireRole('admin', 'manager'), ocrEvidenceUpload.single
   }
 });
 
+// DELETE /material-issuance/:issuanceId
+// Soft-delete an issuance and reverse its custody/accounting effects.
+router.delete('/:issuanceId', auth, requireRole('admin', 'manager'), async (req, res) => {
+  try {
+    const issuance = await MaterialIssuance.findOne({
+      _id: req.params.issuanceId,
+      reversed: { $ne: true },
+    });
+    if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
+
+    const reason = typeof req.body.reason === 'string' ? req.body.reason.trim() : '';
+    if (!reason) return res.status(400).json({ message: 'Deletion reason is required' });
+
+    issuance.reversed = true;
+    issuance.reversedAt = new Date();
+    issuance.reversedBy = req.user._id;
+    issuance.reversalReason = reason;
+    issuance.verificationHistory.push({
+      status: issuance.verificationStatus,
+      ocrDetectedWeight: issuance.ocrDetectedWeight,
+      ocrImageUrl: issuance.karagarOcrImageUrl,
+      ocrMatch: issuance.ocrMatch,
+      differenceGrams: issuance.ocrDifferenceGrams,
+      actedBy: req.user._id,
+      note: `Issuance deleted: ${reason}`,
+    });
+    await issuance.save();
+
+    const physicalGrams = issuance.physicalWeightGrams;
+
+    await Promise.all([
+      Job.findByIdAndUpdate(issuance.jobId, {
+        $inc: { issuedWeightGrams: -physicalGrams },
+        status: 'assigned',
+      }),
+      Karagar.findByIdAndUpdate(issuance.karagarId, {
+        $inc: { totalIssuedGrams: -physicalGrams },
+      }),
+    ]);
+
+    const treasury = await Treasury.findOne();
+    if (treasury) {
+      const availableGoldGrams = treasury.availableGoldGrams + physicalGrams;
+      const issuedGoldGrams = Math.max(0, treasury.issuedGoldGrams - physicalGrams);
+      await Treasury.findByIdAndUpdate(treasury._id, {
+        availableGoldGrams,
+        issuedGoldGrams,
+      });
+      await TreasuryTx.create({
+        type: 'adjustment',
+        description: `Issuance ${issuance.transactionId} deleted`,
+        note: reason,
+        amountMg: physicalGrams * 1000,
+        balanceAfterMg: availableGoldGrams * 1000,
+        refId: issuance._id.toString(),
+        performedBy: req.user.name,
+      });
+    }
+
+    res.json({
+      data: {
+        id: issuance._id,
+        transactionId: issuance.transactionId,
+        reversed: true,
+        reversedAt: issuance.reversedAt,
+        reversalReason: issuance.reversalReason,
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
+// POST /material-issuance/:issuanceId/reverify
+// Manager requests a fresh Karagar verification for an issued transaction.
+router.post('/:issuanceId/reverify', auth, requireRole('admin', 'manager'), async (req, res) => {
+  try {
+    const issuance = await MaterialIssuance.findOne({
+      _id: req.params.issuanceId,
+      reversed: false,
+    });
+    if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
+
+    issuance.verificationStatus = 'Reverification';
+    issuance.karagarVerified = false;
+    issuance.verifiedBy = undefined;
+    issuance.verifiedAt = undefined;
+    issuance.verificationHistory.push({
+      status: 'Reverification',
+      ocrDetectedWeight: issuance.ocrDetectedWeight,
+      ocrImageUrl: issuance.karagarOcrImageUrl,
+      ocrMatch: issuance.ocrMatch,
+      differenceGrams: issuance.ocrDifferenceGrams,
+      actedBy: req.user._id,
+      note: 'Manager requested re-verification',
+    });
+    await issuance.save();
+
+    await Job.findByIdAndUpdate(issuance.jobId, {
+      status: 'assigned',
+      ocrVerified: false,
+    });
+
+    res.json({ data: issuance });
+  } catch (err) {
+    res.status(400).json({ message: err.message });
+  }
+});
+
 // PATCH /material-issuance/:id/manual-verification
 // Compatibility route for transaction-table clients. Manual acceptance is an
 // explicit Karagar decision and intentionally does not require OCR evidence.
@@ -152,6 +261,7 @@ router.patch('/:id/manual-verification', auth, async (req, res) => {
       return res.status(403).json({ message: 'Only the assigned karagar can manually verify this issuance' });
     }
     issuance.verificationStatus = status;
+    issuance.karagarVerified = status === 'Verified';
     issuance.verifiedBy = req.user._id;
     issuance.verifiedAt = new Date();
     issuance.verificationHistory.push({

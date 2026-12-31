@@ -74,6 +74,7 @@ export class JobsService {
       karagarName: karagar.name,
       assignedBy: new Types.ObjectId(userId),
       dueDate: new Date(dto.dueDate),
+      meltingRange: dto.meltingRange,
       status: JobStatus.ASSIGNED,
     });
 
@@ -84,7 +85,8 @@ export class JobsService {
     const job = await this.jobModel.findById(id);
     if (!job) throw new NotFoundException('Job not found.');
 
-    const allowed = TRANSITIONS[job.status];
+    const currentStatus: JobStatus = job.status as JobStatus;
+    const allowed = TRANSITIONS[currentStatus];
     if (!allowed.includes(dto.status)) {
       throw new BadRequestException(
         `Cannot transition from ${job.status} to ${dto.status}.`,
@@ -120,6 +122,7 @@ export class JobsService {
   private toGrams = (job: Record<string, unknown>) => {
     return {
       ...job,
+      meltingRange: (job['meltingRange'] as string) ?? null,
       requiredWeightGrams: ((job['requiredWeightMg'] as number) ?? 0) / 1000,
       issuedWeightGrams: ((job['totalIssuedMg'] as number) ?? 0) / 1000,
       returnedWeightGrams: ((job['totalReturnedMg'] as number) ?? 0) / 1000,

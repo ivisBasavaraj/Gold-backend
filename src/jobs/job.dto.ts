@@ -19,6 +19,10 @@ export class CreateJobDto {
   @IsDateString()
   dueDate: string;
 
+  @ApiPropertyOptional({ example: '850-950' })
+  @IsOptional() @IsString()
+  meltingRange?: string;
+
   @ApiPropertyOptional()
   @IsOptional() @IsString()
   notes?: string;

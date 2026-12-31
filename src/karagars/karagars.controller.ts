@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Param, Body, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Body, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { KaragarsService } from './karagars.service';
 import { CreateKaragarDto, UpdateKaragarDto, KaragarQueryDto } from './karagar.dto';
@@ -35,6 +35,14 @@ export class KaragarsController {
   async create(@Body() dto: CreateKaragarDto) {
     const result = await this.service.create(dto);
     return ApiResponse.ok(result, 'Karagar registered successfully');
+  }
+
+  @Delete(':id')
+  @Roles(UserRole.MANAGER, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Remove karagar while preserving history' })
+  async remove(@Param('id') id: string) {
+    const result = await this.service.remove(id);
+    return ApiResponse.ok(result, 'Karagar removed successfully. Historical records were preserved.');
   }
 
   @Patch(':id')

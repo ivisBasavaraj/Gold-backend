@@ -27,6 +27,7 @@ const verificationEvidenceUpload = multer({
 function toGrams(job) {
   const j = job.toObject ? job.toObject() : { ...job };
   j.requiredWeightGrams = (j.requiredWeightMg ?? 0) / 1000;
+  j.meltingRange = j.meltingRange ?? null;
   return j;
 }
 
@@ -112,6 +113,7 @@ router.post('/', auth, requireRole('admin', 'manager'), async (req, res) => {
       dueDate: req.body.dueDate,
       karagarId: karagar._id,
       karagarName: karagar.name,
+      meltingRange: req.body.meltingRange,
       notes: req.body.notes,
     });
 
@@ -226,6 +228,7 @@ router.patch('/:id/issuances/:issuanceId/verification', auth, async (req, res) =
     const issuance = await MaterialIssuance.findOne({ _id: req.params.issuanceId, jobId: job._id, reversed: false });
     if (!issuance) return res.status(404).json({ message: 'Issuance not found' });
     issuance.verificationStatus = status;
+    issuance.karagarVerified = status === 'Verified';
     issuance.verifiedBy = req.user._id;
     issuance.verifiedAt = new Date();
     issuance.verificationHistory.push({ status, ocrDetectedWeight: issuance.ocrDetectedWeight, ocrImageUrl: issuance.karagarOcrImageUrl, ocrMatch: issuance.ocrMatch, differenceGrams: issuance.ocrDifferenceGrams, actedBy: req.user._id, note: req.body.note });
@@ -237,7 +240,7 @@ router.patch('/:id/issuances/:issuanceId/verification', auth, async (req, res) =
 // PATCH /jobs/:id
 router.patch('/:id', auth, async (req, res) => {
   try {
-    const allowed = ['status', 'issuedWeightGrams', 'returnedWeightGrams', 'notes', 'dueDate'];
+    const allowed = ['status', 'issuedWeightGrams', 'returnedWeightGrams', 'meltingRange', 'notes', 'dueDate'];
     const update = {};
     allowed.forEach(f => { if (req.body[f] !== undefined) update[f] = req.body[f]; });
 

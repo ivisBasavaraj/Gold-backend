@@ -24,6 +24,14 @@ export class CreateKaragarDto {
 
   @ApiPropertyOptional()
   @IsOptional() @IsString()
+  avatarUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString()
+  govtIdDocumentUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional() @IsString()
   notes?: string;
 }
 

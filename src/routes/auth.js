@@ -15,7 +15,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ message: 'Username and password required' });
 
     const user = await User.findOne({ username: username.toLowerCase() });
-    if (!user || !(await user.comparePassword(password)))
+    if (!user || user.isActive === false || !(await user.comparePassword(password)))
       return res.status(401).json({ message: 'Invalid credentials' });
 
     const accessToken = sign(user._id);

@@ -22,7 +22,11 @@ const profileUpload = multer({
 router.get('/', auth, async (req, res) => {
   try {
     const filter = {};
-    if (req.query.isActive !== undefined) filter.isActive = req.query.isActive === 'true';
+    if (req.query.isActive !== undefined) {
+      filter.isActive = req.query.isActive === 'true';
+    } else {
+      filter.isActive = true;
+    }
     if (req.query.search) filter.name = { $regex: req.query.search, $options: 'i' };
 
     const page = parseInt(req.query.page) || 1;
@@ -30,10 +34,14 @@ router.get('/', auth, async (req, res) => {
     const skip = (page - 1) * limit;
 
     const [items, total] = await Promise.all([
-      Karagar.find(filter).sort({ name: 1 }).skip(skip).limit(limit),
+      Karagar.find(filter).sort({ name: 1 }).skip(skip).limit(limit).lean(),
       Karagar.countDocuments(filter),
     ]);
-    res.json({ data: { items, total, page, limit } });
+    const normalizedItems = items.map((karagar) => ({
+      ...karagar,
+      isActive: karagar.isActive === true,
+    }));
+    res.json({ data: { items: normalizedItems, total, page, limit } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -42,9 +50,9 @@ router.get('/', auth, async (req, res) => {
 // GET /karagars/:id
 router.get('/:id', auth, async (req, res) => {
   try {
-    const k = await Karagar.findById(req.params.id);
+    const k = await Karagar.findById(req.params.id).lean();
     if (!k) return res.status(404).json({ message: 'Karagar not found' });
-    res.json({ data: k });
+    res.json({ data: { ...k, isActive: k.isActive === true } });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -76,26 +84,51 @@ router.post('/', auth, requireRole('admin', 'manager'), profileUpload.fields([
     }
     const karagar = await Karagar.create({
       name, employeeCode, specialization, phone,
+      isActive: true,
       avatarUrl: avatarFile ? `/uploads/karagars/${avatarFile.filename}` : undefined,
       govtIdDocumentUrl: `/uploads/karagars/${govtIdFile.filename}`,
     });
     await new User({ name, username: username.toLowerCase(), password, role: 'karagar', employeeCode, avatarUrl: karagar.avatarUrl, karagarId: karagar._id }).save();
-    res.status(201).json({ data: karagar });
+    res.status(201).json({ data: { ...karagar.toObject(), isActive: true } });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
 });
 
 // PATCH /karagars/:id
-router.patch('/:id', auth, requireRole('admin', 'manager'), async (req, res) => {
+router.patch('/:id', auth, requireRole('admin', 'manager'), profileUpload.fields([
+  { name: 'avatar', maxCount: 1 },
+  { name: 'govtIdDocument', maxCount: 1 },
+]), async (req, res) => {
   try {
-    const allowed = ['name', 'specialization', 'phone', 'avatarUrl', 'isActive'];
+    const allowed = ['name', 'specialization', 'phone', 'isActive'];
     const update = {};
-    allowed.forEach(f => { if (req.body[f] !== undefined) update[f] = req.body[f]; });
+    allowed.forEach((field) => {
+      if (req.body[field] !== undefined) update[field] = req.body[field];
+    });
+
+    if (update.name !== undefined) update.name = String(update.name).trim();
+    if (update.specialization !== undefined) update.specialization = String(update.specialization).trim();
+    if (update.phone !== undefined) update.phone = String(update.phone).trim();
+    if (update.isActive !== undefined) update.isActive = update.isActive === true || update.isActive === 'true';
+
+    const avatarFile = req.files?.avatar?.[0];
+    const govtIdFile = req.files?.govtIdDocument?.[0];
+    if (avatarFile) update.avatarUrl = `/uploads/karagars/${avatarFile.filename}`;
+    if (govtIdFile) update.govtIdDocumentUrl = `/uploads/karagars/${govtIdFile.filename}`;
 
     const k = await Karagar.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
     if (!k) return res.status(404).json({ message: 'Karagar not found' });
-    res.json({ data: k });
+
+    const userUpdate = {};
+    if (update.name !== undefined) userUpdate.name = k.name;
+    if (update.avatarUrl !== undefined) userUpdate.avatarUrl = k.avatarUrl;
+    if (update.isActive !== undefined) userUpdate.isActive = k.isActive;
+    if (Object.keys(userUpdate).length) {
+      await User.updateMany({ karagarId: k._id }, { $set: userUpdate });
+    }
+
+    res.json({ data: { ...k.toObject(), isActive: k.isActive === true }, message: 'Karagar updated successfully' });
   } catch (err) {
     res.status(400).json({ message: err.message });
   }
@@ -106,7 +139,11 @@ router.delete('/:id', auth, requireRole('admin', 'manager'), async (req, res) =>
   try {
     const k = await Karagar.findByIdAndUpdate(req.params.id, { isActive: false }, { new: true });
     if (!k) return res.status(404).json({ message: 'Karagar not found' });
-    res.json({ data: k, message: 'Karagar deactivated' });
+    await User.updateMany({ karagarId: k._id }, { $set: { isActive: false } });
+    res.json({
+      data: { ...k.toObject(), isActive: false },
+      message: 'Karagar removed successfully. Historical records were preserved.',
+    });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

@@ -14,6 +14,7 @@ const jobSchema = new mongoose.Schema({
   karagarName: { type: String, required: true },
   issuedWeightGrams: { type: Number, default: 0 },
   returnedWeightGrams: { type: Number, default: 0 },
+  meltingRange: { type: String, default: null, trim: true },
   notes: String,
   // OCR verification
   managerOcrGrams: { type: Number },          // OCR reading at time of issuance
