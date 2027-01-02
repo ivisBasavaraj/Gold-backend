@@ -22,6 +22,7 @@ export class ReportsService {
   async getDashboardSummary() {
     const [jobStats, karagarCount, issuanceAgg, receiptAgg, advanceAgg, pendingPayrolls] = await Promise.all([
       this.jobModel.aggregate([
+        { $match: { isDeleted: { $ne: true } } },
         { $group: { _id: '$status', count: { $sum: 1 } } },
       ]),
       this.karagarModel.countDocuments({ isActive: true }),

@@ -11,7 +11,7 @@ const { auth } = require('../middleware/auth');
 router.get('/dashboard', auth, async (req, res) => {
   try {
     const [jobs, activeKaragars, advances, payrolls, issuances, receipts] = await Promise.all([
-      Job.find(),
+      Job.find({ isDeleted: { $ne: true } }),
       Karagar.countDocuments({ isActive: true }),
       Advance.find(),
       Payroll.find(),
